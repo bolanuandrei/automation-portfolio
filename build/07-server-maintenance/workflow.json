@@ -1,0 +1,1140 @@
+{
+  "name": "Server maintenance – plan, Telegram approval, snapshot, run, report",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Server maintenance: plan → Telegram approval → snapshot → run → report\n\nNode names are in Romanian (original). Glossary:\nPlan pe srv = build plan on server · Pregătește = prepare · Cerere aprobare = approval request · Aprobat? = approved?\nAșteaptă = wait · Stare = status · Evaluează = evaluate · Pornește execuția = start run · Raport = report\nPoartă critic = critical gate (max 1 emergency run / 3 h) · Nimic automat = nothing to automate · Refuzat sau expirat = refused or expired\n\nEvery SSH call hits a forced-command gate (gate.sh): only plan, run, status, log, postcheck, diag, rollback-plugin are accepted.",
+        "width": 1000,
+        "height": 380,
+        "color": 4
+      },
+      "id": "REDACTED",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -560
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                5
+              ],
+              "triggerAtHour": 19,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "REDACTED",
+      "name": "Vineri 19:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "REDACTED",
+      "name": "Pornire manuală",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "REDACTED",
+      "name": "Apel din monitor (critic)",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Rate limit for emergency runs: at most one critical plan every 3 hours.\nconst state = $getWorkflowStaticData('global');\nconst acum = Date.now();\nconst inp = $input.first().json || {};\nconst motiv = String(inp.motiv || 'alertă critică (fără detalii)').replace(/[<>]/g, '').slice(0, 600);\nconst FEREASTRA = 3 * 3600 * 1000;\nif (state.ultimCritic && acum - state.ultimCritic < FEREASTRA) {\n  const min = Math.round((acum - state.ultimCritic) / 60000);\n  return [{ json: { deschis: false, motiv, acum_min: min } }];\n}\nstate.ultimCritic = acum;\nreturn [{ json: { deschis: true, motiv } }];"
+      },
+      "id": "REDACTED",
+      "name": "Poartă critic",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.deschis }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "REDACTED",
+      "name": "Poartă deschisă?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "<TELEGRAM_CHAT_ID>",
+        "text": "=🔴 Alertă critică nouă, dar un plan critic a pornit acum {{ $json.acum_min }} min. Nu trimit alt buton.\nMotiv nou: {{ $json.motiv }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true
+        }
+      },
+      "id": "REDACTED",
+      "name": "Critic deja în lucru",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        448,
+        900
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REDACTED",
+          "name": "Telegram account"
+        }
+      },
+      "webhookId": "REDACTED"
+    },
+    {
+      "parameters": {
+        "resource": "command",
+        "operation": "execute",
+        "authentication": "privateKey",
+        "command": "plan",
+        "cwd": "/"
+      },
+      "id": "REDACTED",
+      "name": "Plan pe srv",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        760,
+        300
+      ],
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "REDACTED",
+          "name": "SSH srv maintenance (forced command)"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const r = $input.first().json;\nlet p;\ntry { p = JSON.parse(r.stdout); } catch (e) { throw new Error('Planul de pe srv nu e JSON valid: ' + String(r.stderr || r.stdout || '').slice(0, 500)); }\nif (!p.id || !Array.isArray(p.items)) throw new Error('Plan fara id sau items: ' + String(r.stdout).slice(0, 300));\nconst auto = p.items.filter(i => i.actiune === 'auto');\nconst sep = p.items.filter(i => i.actiune === 'separat');\nconst linie = i => i.tip === 'os' ? '• OS ' + i.ref + ' (' + i.severitate + ')' : '• ' + (i.site || i.tip) + ' · ' + i.ref + ' ' + (i.de_la || '') + ' → ' + (i.la || '');\nlet critic = '';\nif ($('Poartă critic').isExecuted) critic = '🔴 CRITIC – în afara zilei de vineri\\nMotiv: ' + $('Poartă critic').first().json.motiv + '\\n\\n';\nlet msg = critic + 'Plan mentenanță srv · ' + p.id\n  + '\\nAuto: ' + p.sumar.auto + ' · separat: ' + p.sumar.separat + ' · blocat: ' + p.sumar.blocat\n  + '\\nReboot previzionat: ' + (p.reboot_previzionat ? 'da' : 'nu');\nif (auto.length) msg += '\\n\\nSe execută după Aprob:\\n' + auto.slice(0, 25).map(linie).join('\\n') + (auto.length > 25 ? '\\n… și încă ' + (auto.length - 25) + ' (în GitHub)' : '');\nif (sep.length) msg += '\\n\\nAprobare separată (manual):\\n' + sep.slice(0, 10).map(linie).join('\\n');\nif ((p.erori_colectare || []).length) msg += '\\n\\nErori la colectare: ' + p.erori_colectare.length + ' (detalii în GitHub)';\nif (msg.length > 3500) msg = msg.slice(0, 3480) + '\\n…(trunchiat)';\nconst data = p.id.slice(0, 4) + '-' + p.id.slice(4, 6) + '-' + p.id.slice(6, 8);\nreturn [{ json: { id: p.id, auto: auto.length, separat: sep.length, critic: !!critic, msg, md: p.markdown, cale: 'servere/mentenanta/log/' + data + '-' + p.id + '-plan.md' } }];"
+      },
+      "id": "REDACTED",
+      "name": "Pregătește plan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        984,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "create",
+        "authentication": "accessToken",
+        "owner": {
+          "__rl": true,
+          "mode": "name",
+          "value": "<GITHUB_OWNER>"
+        },
+        "repository": {
+          "__rl": true,
+          "mode": "name",
+          "value": "<DOCS_REPO>"
+        },
+        "filePath": "={{ $json.cale }}",
+        "binaryData": false,
+        "fileContent": "={{ $json.md }}",
+        "commitMessage": "=mentenanta: plan {{ $json.id }}"
+      },
+      "id": "REDACTED",
+      "name": "Salvează plan în GitHub",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        1208,
+        300
+      ],
+      "credentials": {
+        "githubApi": {
+          "id": "REDACTED",
+          "name": "GitHub docs repo"
+        }
+      },
+      "webhookId": "REDACTED"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Pregătește plan').item.json.auto }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "REDACTED",
+      "name": "Are ce executa?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1432,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendAndWait",
+        "chatId": "<TELEGRAM_CHAT_ID>",
+        "message": "={{ $('Pregătește plan').item.json.msg }}\n\nPlan complet: {{ $json.content.html_url }}",
+        "responseType": "approval",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "✅ Aprob",
+            "disapproveLabel": "❌ Refuz"
+          }
+        },
+        "chatApproval": true,
+        "approverIds": "<TELEGRAM_CHAT_ID>",
+        "postDecisionBehavior": "showOutcome",
+        "options": {
+          "appendAttribution": false,
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 24,
+              "resumeUnit": "hours"
+            }
+          }
+        }
+      },
+      "id": "REDACTED",
+      "name": "Cerere aprobare",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1720,
+        300
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REDACTED",
+          "name": "Telegram account"
+        }
+      },
+      "webhookId": "REDACTED"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.data.approved }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "REDACTED",
+      "name": "Aprobat?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1944,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "<TELEGRAM_CHAT_ID>",
+        "text": "={{ $('Pregătește plan').item.json.msg }}\n\nNimic de executat automat. Plan complet: {{ $json.content.html_url }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "REDACTED",
+      "name": "Nimic automat",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1720,
+        500
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REDACTED",
+          "name": "Telegram account"
+        }
+      },
+      "webhookId": "REDACTED"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "<TELEGRAM_CHAT_ID>",
+        "text": "=Planul {{ $('Pregătește plan').item.json.id }} nu se execută (refuzat sau fără răspuns în 24 h). Nu s-a atins nimic pe server.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "REDACTED",
+      "name": "Refuzat sau expirat",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2168,
+        500
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REDACTED",
+          "name": "Telegram account"
+        }
+      },
+      "webhookId": "REDACTED"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hetzner.cloud/v1/servers/<HETZNER_SERVER_ID>/actions/create_image",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ type: 'snapshot', description: 'mentenanta ' + $('Pregătește plan').first().json.id + ' - inainte de executie', labels: { creat_de: 'n8n-mentenanta', server: '<SRV_HOST>', plan: $('Pregătește plan').first().json.id } }) }}",
+        "options": {}
+      },
+      "id": "REDACTED",
+      "name": "Snapshot Hetzner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2440,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REDACTED",
+          "name": "Hetzner Cloud API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 30,
+        "unit": "seconds"
+      },
+      "id": "REDACTED",
+      "name": "Așteaptă snapshot",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2664,
+        300
+      ],
+      "webhookId": "REDACTED"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.hetzner.cloud/v1/actions/{{ $('Snapshot Hetzner').first().json.action.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "REDACTED",
+      "name": "Stare snapshot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2888,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REDACTED",
+          "name": "Hetzner Cloud API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const a = $input.first().json.action || {};\nconst runda = $runIndex + 1;\nif (a.status === 'error') throw new Error('Snapshot Hetzner esuat, executia NU porneste: ' + JSON.stringify(a.error || {}));\nif (a.status === 'running' && runda >= 80) throw new Error('Snapshot Hetzner neterminat in ~40 min, executia NU porneste');\nreturn [{ json: { gata: a.status === 'success', progres: a.progress, image_id: $('Snapshot Hetzner').first().json.image.id, runda } }];"
+      },
+      "id": "REDACTED",
+      "name": "Evaluează snapshot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3112,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.gata }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "REDACTED",
+      "name": "Snapshot gata?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3336,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "command",
+        "operation": "execute",
+        "authentication": "privateKey",
+        "command": "=run {{ $('Pregătește plan').first().json.id }}",
+        "cwd": "/"
+      },
+      "id": "REDACTED",
+      "name": "Pornește execuția",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        3600,
+        300
+      ],
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "REDACTED",
+          "name": "SSH srv maintenance (forced command)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const r = $input.first().json;\nlet d;\ntry { d = JSON.parse(r.stdout); } catch (e) { throw new Error('run: raspuns non-JSON: ' + String(r.stderr || r.stdout || '').slice(0, 300)); }\nif (!d.ok) throw new Error('run refuzat: ' + String(d.eroare || JSON.stringify(d)).slice(0, 300));\nreturn [{ json: { pornit: d.pornit } }];"
+      },
+      "id": "REDACTED",
+      "name": "Pornire OK?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3824,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 2,
+        "unit": "minutes"
+      },
+      "id": "REDACTED",
+      "name": "Așteaptă 2 min",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        4048,
+        300
+      ],
+      "webhookId": "REDACTED"
+    },
+    {
+      "parameters": {
+        "resource": "command",
+        "operation": "execute",
+        "authentication": "privateKey",
+        "command": "=status {{ $('Pregătește plan').first().json.id }}",
+        "cwd": "/"
+      },
+      "id": "REDACTED",
+      "name": "Stare execuție",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        4272,
+        300
+      ],
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "REDACTED",
+          "name": "SSH srv maintenance (forced command)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const r = $input.first().json;\nlet s;\ntry { s = JSON.parse(r.stdout); } catch (e) { s = { status: 'necunoscut' }; }\nconst runda = $runIndex + 1;\nconst st = s.status || 'necunoscut';\nconst inCurs = ['ruleaza', 'nou', 'necunoscut'].includes(st);\nif (inCurs && runda >= 45) throw new Error('Mentenanta nu s-a terminat in ~90 min (status ' + st + '). Pe srv: status / log ' + $('Pregătește plan').first().json.id);\nconst pasi = s.pasi || [];\nconst esuati = pasi.filter(p => !p.ok).map(p => p.pas + (p.detaliu ? ': ' + String(p.detaliu).slice(0, 200) : ''));\n// Skipped updates (ok=true, 'SARIT' in the step name): usually the plugin needs a newer WordPress.\nconst sarite = pasi.filter(p => p.ok && /SARIT/.test(p.pas)).map(p => {\n  const m = String(p.detaliu || '').match(/(?:necesită|requires) ([0-9]+(?:\\.[0-9]+)*)/);\n  return p.pas.replace(/\\s*SARIT.*$/, '') + (m ? ' (cere WP ' + m[1] + ')' : '');\n});\nreturn [{ json: { status: st, gata: !inCurs, motiv: s.motiv || '', pasi_esuati: esuati, sarite, runda } }];"
+      },
+      "id": "REDACTED",
+      "name": "Evaluează stare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4496,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.gata }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "REDACTED",
+      "name": "Execuție gata?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4720,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "reboot_programat",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "REDACTED",
+      "name": "Reboot?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4980,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 4,
+        "unit": "minutes"
+      },
+      "id": "REDACTED",
+      "name": "Așteaptă reboot",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        5204,
+        500
+      ],
+      "webhookId": "REDACTED"
+    },
+    {
+      "parameters": {
+        "resource": "command",
+        "operation": "execute",
+        "authentication": "privateKey",
+        "command": "=postcheck {{ $('Pregătește plan').first().json.id }}",
+        "cwd": "/"
+      },
+      "id": "REDACTED",
+      "name": "Postcheck după reboot",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        5428,
+        500
+      ],
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "REDACTED",
+          "name": "SSH srv maintenance (forced command)"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "resource": "command",
+        "operation": "execute",
+        "authentication": "privateKey",
+        "command": "=log {{ $('Pregătește plan').first().json.id }}",
+        "cwd": "/"
+      },
+      "id": "REDACTED",
+      "name": "Log execuție",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        5700,
+        300
+      ],
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "REDACTED",
+          "name": "SSH srv maintenance (forced command)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const id = $('Pregătește plan').first().json.id;\nconst ev = $('Evaluează stare').last().json;\nlet status = ev.status;\nlet post = null;\nif ($('Postcheck după reboot').isExecuted) {\n  try { post = JSON.parse($('Postcheck după reboot').first().json.stdout); status = post.status || status; }\n  catch (e) { status = 'esuat'; post = { eroare: 'postcheck fara raspuns JSON (serverul a revenit dupa reboot?)' }; }\n}\nconst snap = $('Evaluează snapshot').last().json.image_id;\nconst md = String($input.first().json.stdout || '(fara log)');\nconst data = id.slice(0, 4) + '-' + id.slice(4, 6) + '-' + id.slice(6, 8);\nconst ok = status === 'finalizat';\nconst aplicate = (md.match(/^- `[^`]+` OK [^\\n]*->[^\\n]*$/gm) || []).filter(l => !/SARIT/.test(l)).length;\nlet text = (ok ? '✅ Mentenanță finalizată' : '❌ Mentenanță oprită') + ' · srv · ' + id + '\\nStatus: ' + status + ' · update-uri WordPress aplicate: ' + aplicate;\nif (ev.motiv) text += '\\nMotiv: ' + ev.motiv;\nif (ev.pasi_esuati.length) text += '\\nPași eșuați:\\n• ' + ev.pasi_esuati.slice(0, 8).join('\\n• ');\nif ((ev.sarite || []).length) text += '\\nSărite (' + ev.sarite.length + '):\\n• ' + ev.sarite.slice(0, 10).join('\\n• ');\nif (post && post.eroare) text += '\\nPostcheck: ' + post.eroare;\ntext += '\\nSnapshot înainte: ' + (snap || '?');\nif (!ok) text += '\\n\\nUrmătorul pas: cere-i lui Claude diag pe srv; la nevoie restore manual din Hetzner din snapshot-ul de mai sus.';\nreturn [{ json: { ok, status, text: text.slice(0, 3400), md, cale: 'servere/mentenanta/log/' + data + '-' + id + '-executie.md', id } }];"
+      },
+      "id": "REDACTED",
+      "name": "Pregătește raport",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5924,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "create",
+        "authentication": "accessToken",
+        "owner": {
+          "__rl": true,
+          "mode": "name",
+          "value": "<GITHUB_OWNER>"
+        },
+        "repository": {
+          "__rl": true,
+          "mode": "name",
+          "value": "<DOCS_REPO>"
+        },
+        "filePath": "={{ $json.cale }}",
+        "binaryData": false,
+        "fileContent": "={{ $json.md }}",
+        "commitMessage": "=mentenanta: executie {{ $json.id }} ({{ $json.status }})"
+      },
+      "id": "REDACTED",
+      "name": "Salvează execuția în GitHub",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        6148,
+        300
+      ],
+      "credentials": {
+        "githubApi": {
+          "id": "REDACTED",
+          "name": "GitHub docs repo"
+        }
+      },
+      "webhookId": "REDACTED"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "<TELEGRAM_CHAT_ID>",
+        "text": "={{ $('Pregătește raport').first().json.text }}\n\nLog complet: {{ $json.content.html_url }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true
+        }
+      },
+      "id": "REDACTED",
+      "name": "Raport final",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        6372,
+        300
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REDACTED",
+          "name": "Telegram account"
+        }
+      },
+      "webhookId": "REDACTED"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Vineri 19:00": {
+      "main": [
+        [
+          {
+            "node": "Plan pe srv",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pornire manuală": {
+      "main": [
+        [
+          {
+            "node": "Plan pe srv",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apel din monitor (critic)": {
+      "main": [
+        [
+          {
+            "node": "Poartă critic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poartă critic": {
+      "main": [
+        [
+          {
+            "node": "Poartă deschisă?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poartă deschisă?": {
+      "main": [
+        [
+          {
+            "node": "Plan pe srv",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Critic deja în lucru",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan pe srv": {
+      "main": [
+        [
+          {
+            "node": "Pregătește plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pregătește plan": {
+      "main": [
+        [
+          {
+            "node": "Salvează plan în GitHub",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Salvează plan în GitHub": {
+      "main": [
+        [
+          {
+            "node": "Are ce executa?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Are ce executa?": {
+      "main": [
+        [
+          {
+            "node": "Cerere aprobare",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Nimic automat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cerere aprobare": {
+      "main": [
+        [
+          {
+            "node": "Aprobat?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aprobat?": {
+      "main": [
+        [
+          {
+            "node": "Snapshot Hetzner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Refuzat sau expirat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Snapshot Hetzner": {
+      "main": [
+        [
+          {
+            "node": "Așteaptă snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Așteaptă snapshot": {
+      "main": [
+        [
+          {
+            "node": "Stare snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stare snapshot": {
+      "main": [
+        [
+          {
+            "node": "Evaluează snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluează snapshot": {
+      "main": [
+        [
+          {
+            "node": "Snapshot gata?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Snapshot gata?": {
+      "main": [
+        [
+          {
+            "node": "Pornește execuția",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Așteaptă snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pornește execuția": {
+      "main": [
+        [
+          {
+            "node": "Pornire OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pornire OK?": {
+      "main": [
+        [
+          {
+            "node": "Așteaptă 2 min",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Așteaptă 2 min": {
+      "main": [
+        [
+          {
+            "node": "Stare execuție",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stare execuție": {
+      "main": [
+        [
+          {
+            "node": "Evaluează stare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluează stare": {
+      "main": [
+        [
+          {
+            "node": "Execuție gata?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execuție gata?": {
+      "main": [
+        [
+          {
+            "node": "Reboot?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Așteaptă 2 min",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reboot?": {
+      "main": [
+        [
+          {
+            "node": "Așteaptă reboot",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log execuție",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Așteaptă reboot": {
+      "main": [
+        [
+          {
+            "node": "Postcheck după reboot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postcheck după reboot": {
+      "main": [
+        [
+          {
+            "node": "Log execuție",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log execuție": {
+      "main": [
+        [
+          {
+            "node": "Pregătește raport",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pregătește raport": {
+      "main": [
+        [
+          {
+            "node": "Salvează execuția în GitHub",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Salvează execuția în GitHub": {
+      "main": [
+        [
+          {
+            "node": "Raport final",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Bucharest"
+  },
+  "versionId": "REDACTED",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "id": "REDACTED",
+  "tags": []
+}
