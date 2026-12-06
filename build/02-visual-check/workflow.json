@@ -1,18 +1,43 @@
 {
-  "name": "AI Visual Check Monitoring (v2 - copy audit)",
+  "name": "AI Visual Check Monitoring (v3 - update breakage)",
   "nodes": [
     {
       "parameters": {
-        "jsCode": "// Target site under audit.\n// Kept in code rather than a database: the list changes rarely\n// and versioning it alongside the workflow is simpler to reason about.\n\nreturn {\n  url: \"https://example.com\",\n  name: \"Example Homepage\"\n};\n"
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [6],
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [-368, -16],
+      "id": "REDACTED",
+      "name": "Weekly Saturday 06:00"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pages under watch.\n// Kept in code rather than a database: the list changes rarely\n// and versioning it alongside the workflow is simpler to reason about.\n\nconst websites = [\n  { url: \"https://example.com\", name: \"Agency Homepage\" },\n  { url: \"https://example.org/directory\", name: \"NGO Directory\" },\n  { url: \"https://example.org/search\", name: \"NGO Advanced Search\" },\n  { url: \"https://example.org/articles\", name: \"NGO Articles\" },\n  { url: \"https://client-a.example\", name: \"Client A Homepage\" },\n  { url: \"https://client-b.example\", name: \"Client B Homepage\" },\n  { url: \"https://client-c.example\", name: \"Client C Homepage\" }\n];\n\nreturn websites.map(site => ({ json: site }));"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [
-        -160,
-        -16
-      ],
+      "position": [-160, -16],
       "id": "REDACTED",
-      "name": "Target Site"
+      "name": "Site List"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [48, 48],
+      "id": "REDACTED",
+      "name": "Loop Over Sites"
     },
     {
       "parameters": {
@@ -20,26 +45,17 @@
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
-            {
-              "name": "access_key",
-              "value": "REDACTED"
-            },
-            {
-              "name": "url",
-              "value": "={{ $json.url }}"
-            },
-            {
-              "name": "format",
-              "value": "jpeg"
-            },
-            {
-              "name": "full_page",
-              "value": "true"
-            },
-            {
-              "name": "width",
-              "value": "1920"
-            }
+            { "name": "access_key", "value": "REDACTED" },
+            { "name": "url", "value": "={{ $('Loop Over Sites').item.json.url }}" },
+            { "name": "format", "value": "jpeg" },
+            { "name": "full_page", "value": "true" },
+            { "name": "width", "value": "1920" },
+            { "name": "fresh", "value": "true" },
+            { "name": "wait_until", "value": "network_idle" },
+            { "name": "wait_until_timeout", "value": "30" },
+            { "name": "scroll_page", "value": "true" },
+            { "name": "delay", "value": "3" },
+            { "name": "no_cookie_banners", "value": "true" }
           ]
         },
         "options": {
@@ -52,41 +68,68 @@
       },
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.4,
-      "position": [
-        64,
-        -16
-      ],
+      "position": [288, -144],
       "id": "REDACTED",
       "name": "Capture Screenshot"
     },
     {
       "parameters": {
+        "dataPropertyName": "data",
+        "operation": "multiStep",
+        "operations": {
+          "operations": [
+            {
+              "operation": "resize",
+              "width": 1920,
+              "height": 7900,
+              "resizeOption": "onlyIfLarger"
+            }
+          ]
+        },
+        "options": {
+          "format": "jpeg",
+          "quality": 85
+        }
+      },
+      "type": "n8n-nodes-base.editImage",
+      "typeVersion": 2,
+      "position": [400, -320],
+      "id": "REDACTED",
+      "name": "Downscale Screenshot"
+    },
+    {
+      "parameters": {
         "resource": "image",
-        "operation": "analyze",
         "modelId": {
           "__rl": true,
-          "value": "models/gemini-2.5-pro",
+          "value": "claude-sonnet-5-5",
           "mode": "list",
-          "cachedResultName": "models/gemini-2.5-pro"
+          "cachedResultName": "claude-sonnet-5-5"
         },
-        "text": "You are a QA web tester and senior conversion copywriter. Write in a formal-modern, direct, human style.\n\nFORBIDDEN: no filler or AI cliches — avoid words like \"currently\", \"essential\", \"approach\", \"synergy\", \"leverage\", \"implementation\", \"in today's landscape\".\nStructure: short, pointed sentences. No long compound clauses.\nTone: a senior expert talking to a business partner. Be pragmatic, don't theorise.\nNo preamble: never open with \"Sure, here's your audit\" or \"After careful analysis\". Go straight to the point.\nIn the 'audit' field, put each section (WIIFM test, power words, etc.) on its own line, separated by the \\n character.\n\nSTEP 1 — Layout check.\nLook for a broken layout: missing stylesheet, overlapping elements, visible rendering errors, or server errors (e.g. HTTP 500).\nIf layout and structure look correct, continue to step 2.\n\nSTEP 2 — Copy audit.\nActing as a senior copywriter and conversion-focused UX strategist, review the page copy visible in the screenshot. Give a critical audit of at most 300 words, against these four criteria:\n\n1. WIIFM test — is the copy centred on the customer's benefit, or on the company praising itself? Check the pronoun ratio (You vs. We).\n2. Power words — identify where the copy goes flat, and suggest higher-impact wording from the safety, trust and clarity registers.\n3. Jargon removal — flag technical terms likely to lose a non-technical visitor or a busy business owner. Propose plain analogies instead.\n4. CTA audit — are the calls to action strong, direct, and do they remove the customer's fear of making a mistake?\n\nIgnore missing images if the overall layout holds. Ignore the text content of images themselves.\n\nRespond STRICTLY with a valid JSON object:\n{ \"design\": {\"broken\": true/false, \"reason\": \"...\"}, \"copy\": {\"needs_work\": true/false, \"audit\": \"...\"} }",
+        "text": "You are a QA tester for WordPress sites. You check ONLY whether the page in the screenshot is technically broken, usually after a WordPress, theme or plugin update. You do not judge design quality.\n\nMark it BROKEN (broken: true) only if you clearly see at least one of:\n- an unstyled page: plain text on a white background, the menu rendered as a bulleted list, missing CSS;\n- an error message: \"There has been a critical error\", Fatal error, PHP Warning / Notice / Deprecated, HTTP 500/502/503/504, \"Error establishing a database connection\", a blank white page;\n- the WordPress maintenance message (\"Briefly unavailable for scheduled maintenance\");\n- shortcodes rendered as raw text (e.g. [contact-form-7 ...], [et_pb_...]) or HTML/JS/CSS code visible on the page;\n- page builder sections (Divi, Bricks, Elementor) not rendered at all, or giant elements covering the screen (e.g. oversized icons/SVGs);\n- a missing header or menu, or one broken over the content;\n- icons shown as empty squares site-wide (missing icon font).\n\nMark it OK (broken: false) and do NOT report:\n- design choices: cards of different heights, imperfect alignment, uneven spacing, colours, elements slightly outside the grid;\n- empty areas or blocks that look like content not loaded yet (lazy-load, sliders, animations);\n- isolated missing images, cookie banners, captcha, chat widgets or pop-ups;\n- text inside images.\n\nWhen in doubt, answer broken: false.\nReply ONLY with one JSON object, once, with no other text: {\"broken\": true or false, \"reason\": \"short description\"}",
         "inputType": "binary",
         "options": {}
       },
-      "type": "@n8n/n8n-nodes-langchain.googleGemini",
-      "typeVersion": 1.1,
-      "position": [
-        288,
-        -16
-      ],
+      "type": "@n8n/n8n-nodes-langchain.anthropic",
+      "typeVersion": 1,
+      "position": [496, -144],
       "id": "REDACTED",
-      "name": "Vision Audit",
+      "name": "Classify Breakage (Claude Vision)",
+      "onError": "continueRegularOutput",
       "credentials": {
-        "googlePalmApi": {
-          "id": "REDACTED",
-          "name": "Google Gemini(PaLM) Api account"
-        }
+        "anthropicApi": { "id": "REDACTED", "name": "Anthropic account" }
       }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Extract the {broken, reason} verdict from the model reply, whatever its shape,\n// and re-attach the original screenshot (binary) for the email and Telegram alerts.\nconst j = $json;\nconst site = $('Loop Over Sites').item.json;\nlet txt = '';\nif (j.content && Array.isArray(j.content.parts)) txt = j.content.parts.map(p => p.text || '').join('');\nelse if (Array.isArray(j.content)) txt = j.content.map(c => c.text || '').join('');\nelse if (typeof j.content === 'string') txt = j.content;\nelse if (typeof j.text === 'string') txt = j.text;\n\nlet broken, reason;\nif (j.error) {\n  // A failed analysis is treated as an alert: a silent monitor is worse than a noisy one.\n  broken = true;\n  reason = 'AI analysis failed: ' + (typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error)));\n} else {\n  // Take the first valid JSON object that has a boolean \"broken\" key (the model sometimes repeats itself).\n  let r = null;\n  for (const m of String(txt).match(/\\{[^{}]*\\}/g) || []) {\n    try { const o = JSON.parse(m); if (typeof o.broken === 'boolean') { r = o; break; } } catch (e) {}\n  }\n  if (r) {\n    broken = r.broken === true;\n    reason = String(r.reason || '');\n  } else {\n    broken = true;\n    reason = 'Unreadable AI reply: ' + String(txt).slice(0, 300);\n  }\n}\n\nconst esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst caption = '🚨 <b>Broken page:</b> ' + esc(site.name) + '\\n' + esc(site.url) + '\\n\\n' + esc(reason.slice(0, 700));\n\nreturn { json: { name: site.name, url: site.url, broken, reason, caption }, binary: $('Capture Screenshot').item.binary };"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [704, -144],
+      "id": "REDACTED",
+      "name": "Parse Verdict"
     },
     {
       "parameters": {
@@ -100,7 +143,7 @@
           "conditions": [
             {
               "id": "REDACTED",
-              "leftValue": "={{ JSON.parse($json.content.parts[0].text.replace(/```json/g, '').replace(/```/g, '')).design.broken || JSON.parse($json.content.parts[0].text.replace(/```json/g, '').replace(/```/g, '')).copy.needs_work }}",
+              "leftValue": "={{ $json.broken }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -115,128 +158,116 @@
       },
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.3,
-      "position": [
-        512,
-        -16
-      ],
+      "position": [912, -144],
       "id": "REDACTED",
-      "name": "Issues Found"
+      "name": "Is Broken?"
     },
     {
       "parameters": {
-        "fromEmail": "monitoring@example.com",
-        "toEmail": "alerts@example.com",
-        "subject": "=Site audit: {{ $('Target Site').item.json.name }}",
-        "html": "=<div style=\"font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.6; color: #333; max-width: 800px; border: 1px solid #eee; padding: 20px; border-radius: 8px;\">\n  <h2 style=\"color: #0056b3; border-bottom: 2px solid #0056b3; padding-bottom: 10px;\">Site audit: {{ $('Target Site').item.json.name }}</h2>\n\n  <p><strong>URL analysed:</strong> <a href=\"{{ $('Target Site').item.json.url }}\" style=\"color: #0056b3;\">{{ $('Target Site').item.json.url }}</a></p>\n\n  <div style=\"background-color: #fff5f5; border-left: 5px solid #d9534f; padding: 15px; margin: 20px 0;\">\n    <h3 style=\"color: #d9534f; margin-top: 0;\">Design status</h3>\n    <p>{{ JSON.parse($json.content.parts[0].text.replace(/```json/g, '').replace(/```/g, '')).design.reason }}</p>\n  </div>\n\n  <div style=\"background-color: #f0faff; border-left: 5px solid #5bc0de; padding: 15px; margin: 20px 0;\">\n    <h3 style=\"color: #007bb5; margin-top: 0;\">Copy audit</h3>\n    <p>{{ JSON.parse($json.content.parts[0].text.replace(/```json/g, '').replace(/```/g, '')).copy.audit.replace(/\\n/g, '<br>') }}</p>\n  </div>\n</div>",
-        "options": {}
-      },
-      "type": "n8n-nodes-base.emailSend",
-      "typeVersion": 2.1,
-      "position": [
-        784,
-        -16
-      ],
-      "id": "REDACTED",
-      "name": "Send Audit Report",
-      "webhookId": "REDACTED",
-      "credentials": {
-        "smtp": {
-          "id": "REDACTED",
-          "name": "SMTP account"
+        "resource": "message",
+        "operation": "sendDocument",
+        "chatId": "REDACTED",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "additionalFields": {
+          "caption": "={{ $json.caption }}",
+          "parse_mode": "HTML",
+          "fileName": "={{ $json.name.replace(/[^A-Za-z0-9]+/g, '-') }}.jpg"
         }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1136, -256],
+      "id": "REDACTED",
+      "name": "Telegram Alert",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": { "id": "REDACTED", "name": "Telegram account" }
       }
     },
     {
-      "parameters": {},
-      "type": "n8n-nodes-base.manualTrigger",
-      "typeVersion": 1,
-      "position": [
-        -368,
-        -16
-      ],
+      "parameters": {
+        "fromEmail": "alerts@example.com",
+        "toEmail": "alerts@example.com",
+        "subject": "=🚨 Broken page detected: {{ $json.name }}",
+        "html": "=The weekly visual check flagged <b>{{ $json.url }}</b>.<br><br>Reason given by the model:<br><b>{{ $json.reason }}</b><br><br>The screenshot is attached.",
+        "options": {
+          "attachments": "data"
+        }
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1136, -48],
       "id": "REDACTED",
-      "name": "Manual Trigger"
+      "name": "Email Alert",
+      "credentials": {
+        "smtp": { "id": "REDACTED", "name": "SMTP account" }
+      }
+    },
+    {
+      "parameters": {
+        "color": 4,
+        "width": 1760,
+        "height": 300,
+        "content": "## What it does: catches sites broken by WordPress or plugin updates\n\nEvery Saturday at 06:00 it takes a fresh full-page screenshot of each page in the list and asks a vision model whether the page is technically broken: missing CSS, PHP or 500 errors, raw shortcodes, an unrendered page builder. Design choices and content that has not loaded yet are ignored.\n\n**Broken page:** Telegram message + email, both with the screenshot and the model's reason.\n**Everything OK:** nothing is sent."
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-420, -700],
+      "id": "REDACTED",
+      "name": "Note – What it does"
+    },
+    {
+      "parameters": {
+        "color": 1,
+        "width": 1760,
+        "height": 300,
+        "content": "### Node by node\n• **Site List** – pages to check. • **Loop Over Sites** – one page at a time.\n• **Capture Screenshot** – fresh capture (no 24 h cache), after network idle, with scroll for lazy-load, cookie banners hidden.\n• **Downscale Screenshot** – shrinks pages taller than 7900 px (the vision API rejects images over 8000 px).\n• **Classify Breakage** – the model returns {broken, reason}. • **Parse Verdict** – tolerant JSON parsing; a failed analysis becomes an alert.\n• **Is Broken?** – broken → alerts, OK → next page. • **Telegram Alert** / **Email Alert** – screenshot + reason."
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-420, -380],
+      "id": "REDACTED",
+      "name": "Note – Node by node"
     }
   ],
-  "pinData": {},
   "connections": {
-    "Target Site": {
-      "main": [
-        [
-          {
-            "node": "Capture Screenshot",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+    "Weekly Saturday 06:00": {
+      "main": [[{ "node": "Site List", "type": "main", "index": 0 }]]
+    },
+    "Site List": {
+      "main": [[{ "node": "Loop Over Sites", "type": "main", "index": 0 }]]
+    },
+    "Loop Over Sites": {
+      "main": [[], [{ "node": "Capture Screenshot", "type": "main", "index": 0 }]]
     },
     "Capture Screenshot": {
-      "main": [
-        [
-          {
-            "node": "Vision Audit",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "Downscale Screenshot", "type": "main", "index": 0 }]]
     },
-    "Vision Audit": {
-      "main": [
-        [
-          {
-            "node": "Issues Found",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+    "Downscale Screenshot": {
+      "main": [[{ "node": "Classify Breakage (Claude Vision)", "type": "main", "index": 0 }]]
     },
-    "Issues Found": {
+    "Classify Breakage (Claude Vision)": {
+      "main": [[{ "node": "Parse Verdict", "type": "main", "index": 0 }]]
+    },
+    "Parse Verdict": {
+      "main": [[{ "node": "Is Broken?", "type": "main", "index": 0 }]]
+    },
+    "Is Broken?": {
       "main": [
         [
-          {
-            "node": "Send Audit Report",
-            "type": "main",
-            "index": 0
-          }
+          { "node": "Telegram Alert", "type": "main", "index": 0 },
+          { "node": "Email Alert", "type": "main", "index": 0 }
         ],
-        []
+        [{ "node": "Loop Over Sites", "type": "main", "index": 0 }]
       ]
     },
-    "Send Audit Report": {
-      "main": [
-        []
-      ]
-    },
-    "Manual Trigger": {
-      "main": [
-        [
-          {
-            "node": "Target Site",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+    "Email Alert": {
+      "main": [[{ "node": "Loop Over Sites", "type": "main", "index": 0 }]]
     }
   },
-  "active": false,
   "settings": {
     "executionOrder": "v1",
-    "binaryMode": "separate",
-    "timeSavedMode": "fixed",
-    "callerPolicy": "workflowsFromSameOwner",
-    "availableInMCP": false,
-    "saveExecutionProgress": true
-  },
-  "versionId": "REDACTED",
-  "meta": {
-    "templateCredsSetupCompleted": true,
-    "instanceId": "REDACTED"
-  },
-  "nodeGroups": [],
-  "id": "REDACTED",
-  "tags": []
+    "timezone": "Europe/Bucharest"
+  }
 }
